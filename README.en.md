@@ -6,23 +6,23 @@ Public / LAN access plugin for DeepSeek Harness — `0.0.0.0` binding, `--public
 
 > **Package**: `@timgong/dsh-public-access` (forked from JNan-QQ/dsh-public-access).
 >
-> **Current version**: `2.3.0` (stable), targeting **dsh `>=0.2.1-rc.2 <0.3.0`** (verified on 0.2.1-rc.5). Stay on plugin 1.3.0 for dsh 0.1.x.
+> **Current version**: `2.3.1` (stable), targeting **dsh `>=0.2.1-rc.2 <0.3.0`** (verified on 0.2.2-rc.1, still compatible with the 0.2.1 line). Stay on plugin 1.3.0 for dsh 0.1.x.
 
 ## 📖 Overview
 
 `@timgong/dsh-public-access` is a DeepSeek Harness plugin that exposes a local development instance to the public internet or a LAN while keeping a real login gate in front of it. It addresses four problems:
 
-- **Network binding**: dsh 0.2.1 rejects wildcard addresses both in the CLI and in the `webserver` config schema; the plugin widens `WebServer.Config.host` in place on the boot path so `0.0.0.0` / `::` work again.
+- **Network binding**: dsh 0.2.1 / 0.2.2 reject wildcard addresses both in the CLI and in the `webserver` config schema; the plugin widens `WebServer.Config.host` in place on the boot path so `0.0.0.0` / `::` work again.
 - **Authentication**: username/password login layered on top of dsh's native launch token / signed cookie, with sliding-renewal sessions (24h idle, 7d maximum).
-- **Auth wiring**: in 0.2.1 `/api` goes through `connection.admit` instead of `requestRejection`; the plugin feeds the session into `admit` and `authorizeIndex`.
+- **Auth wiring**: in dsh 0.2.1 / 0.2.2 `/api` goes through `connection.admit` instead of `requestRejection`; the plugin feeds the session into `admit` and `authorizeIndex`. On 0.2.2 the index gate receives a Fetch `Request`, and the plugin reads the session from either request shape.
 - **Frontend compatibility**: injects `__DSH_TRANSPORT__.ownsHost` and a `crypto.randomUUID` polyfill so settings persistence and RPC keep working on a non-loopback, plain-HTTP origin.
 
 ## ✨ Features
 
 | Feature | Description |
 |---------|-------------|
-| 🌐 **Wildcard binding** | Custom `web-startup` + in-place widening of the boot-path `webserver` `host` schema, lifting the dsh 0.2.1 ban on `0.0.0.0` / `::` |
-| 🔐 **Login** | Username/password login on top of dsh 0.2.1's native browser auth; `dsh_session` slides on activity: 24h idle, 7d maximum (both configurable) |
+| 🌐 **Wildcard binding** | Custom `web-startup` + in-place widening of the boot-path `webserver` `host` schema, lifting the dsh 0.2.1 / 0.2.2 ban on `0.0.0.0` / `::` |
+| 🔐 **Login** | Username/password login on top of dsh 0.2.1 / 0.2.2 native browser auth; `dsh_session` slides on activity: 24h idle, 7d maximum (both configurable) |
 | 🌐 **Bilingual login** | The login page speaks Chinese and English: resolved from the URL parameter, cookie, `DSH_AUTH_LANG`, then `Accept-Language`, with an in-page switcher |
 | 🛡️ **Trust fence** | Keeps dsh's Host/Origin fence; `--trusted-host` declares public IPs/domains, LAN addresses are derived automatically |
 | 🖥️ **Frontend compatibility** | Injects `__DSH_TRANSPORT__.ownsHost` so public access gets loopback-level `isLoopback` behavior |
@@ -34,7 +34,22 @@ Settings → Auth (live screenshot on dsh 0.2.1-rc.5; the Chinese build is [`doc
 
 ![Settings → Auth](docs/settings-panel.en.png)
 
-## ⬆️ Upgrading to 2.3.0
+## ⬆️ Upgrading to 2.3.1
+
+> `2.3.1` fixes the **login loop on dsh 0.2.2-rc.1**: after upgrading dsh, entering the correct username and password bounces straight back to the login page with no error. `2.3.0` and older cannot be used on 0.2.2-rc.1; upgrade to `2.3.1`.
+
+**Why**: 0.2.2-rc.1 serves the SPA index through a webserver *resource*, so `connection.authorizeIndex` now receives a Fetch `Request` (its `headers` is a `Headers` instance) instead of the node:http request. The plugin read `req.headers.cookie`, which is `undefined` on `Headers`, so every visit looked unauthenticated: login succeeds → `302 /` → the index gate sees no cookie → `302 /_auth/login` — the page never gets past the login form. `2.3.1` reads both request shapes through `requestHeader()` and also extends the `DSH_AUTH_PROTECT_ROUTES=1` gate to resource routes.
+
+```bash
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
+sudo systemctl restart dsh   # or restart your dsh --profile web process
+```
+
+- No password change and no re-seeding: existing `dsh_session` cookies keep working.
+- Verify: after signing in, `GET /` returns `200` instead of `302` to `/_auth/login`.
+- Compatibility: `2.3.1` works on both the dsh 0.2.1 line (node:http request) and the 0.2.2 line; `engines` is unchanged.
+
+## ⬆️ Upgrading to 2.3.0 (historical)
 
 > `2.3.0` is the stable release: it rebuilds the credential model and adds login throttling plus the Settings → Auth panel on top of `2.2.0-beta`. `@latest` points at this version, so `dsh plugin --profile web add @timgong/dsh-public-access` (no version) installs it.
 
@@ -62,7 +77,7 @@ Settings → Auth (live screenshot on dsh 0.2.1-rc.5; the Chinese build is [`doc
 ### From 2.1.x / 2.2.0-beta
 
 ```bash
-dsh plugin --profile web add @timgong/dsh-public-access@2.3.0
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
 sudo systemctl restart dsh   # or restart your dsh --profile web process
 ```
 
@@ -77,7 +92,7 @@ The 0.1.x → 0.2.1 upstream auth entry point and behaviour both changed; 2.0.0 
 
 1. upgrade dsh to `0.2.1-rc.2` or newer;
 2. `dsh plugin --profile web remove dsh-public-access`;
-3. `dsh plugin --profile web add @timgong/dsh-public-access@2.3.0` (or `github:laoer/dsh-public-access` / a local path before it is on npm);
+3. `dsh plugin --profile web add @timgong/dsh-public-access@2.3.1` (or `github:laoer/dsh-public-access` / a local path before it is on npm);
 4. restart `dsh --profile web` and sign in with the generated password from the log or `~/.dsh/dsh-public-access.initial-password`;
 5. confirm the startup log has no `webserver: ... wildcard ...` and that `/` redirects to `/_auth/login`.
 
@@ -89,7 +104,7 @@ Still on dsh 0.1.x? Stay on plugin 1.3.0; do not upgrade to 2.x.
 
 ```bash
 # When published to npm
-dsh plugin --profile web add @timgong/dsh-public-access@2.3.0
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
 
 # From GitHub (pnpm reads the package.json in the repository)
 dsh plugin --profile web add github:laoer/dsh-public-access
@@ -314,13 +329,15 @@ server {
 
 ### Three gates, two of which the plugin hooks
 
-dsh 0.2.1 splits the web entry point by request type. The plugin feeds its session into two of the three paths and leaves the third to upstream:
+dsh 0.2.1 / 0.2.2 splits the web entry point by request type. The plugin feeds its session into two of the three paths and leaves the third to upstream:
 
 | Request | dsh gate | What the plugin does |
 |---|---|---|
 | `/api` and API WebSocket upgrades | `connection.admit(req)` | Valid session → admitted as `browserPeer` (owner identity); otherwise hand the request back to upstream |
-| `/` and `index.html` | `connection.authorizeIndex(req, res)` | Valid session → serve it and renew opportunistically on this load; otherwise `302 /_auth/login` |
-| Static assets, plugin-owned routes, `/connect` | none upstream | Not wrapped by default (`DSH_AUTH_PROTECT_ROUTES=1` brings third-party routes in) |
+| `/` and `index.html` | `connection.authorizeIndex(req, res)` | Valid session → serve it (0.2.1 also renews opportunistically on this load); otherwise `302 /_auth/login` |
+| Static assets, plugin-owned routes, `/connect` | none upstream | Not wrapped by default (`DSH_AUTH_PROTECT_ROUTES=1` brings third-party routes, including 0.2.2 resource routes, in) |
+
+> **0.2.1 vs 0.2.2**: 0.2.1 hands `authorizeIndex` the node:http `req` / `res`; 0.2.2's `frontend-static` became a webserver resource and hands over a Fetch `Request` plus a stand-in response that only implements `writeHead` / `end`. The plugin reads headers through `requestHeader()`, so both shapes find the session. On 0.2.2 the index response is built upstream, so the plugin cannot attach `Set-Cookie` there; sliding renewal runs through the injected heartbeat `POST /_auth/renew` instead (the login page and the panel do not depend on it).
 
 ```text
 browser
@@ -403,11 +420,13 @@ Five failures from one address lock it for 30 seconds; past 20 failures a global
 
 ## 🔒 Security
 
-### Authentication (dsh 0.2.1 adaptation)
+### Authentication (dsh 0.2.1 / 0.2.2 adaptation)
 
-dsh 0.2.1 ships its own browser auth (a launch token exchanged for a 30-day signed cookie, required by both `/api` and the index, with `/api` also passing the Host/Origin fence first). This plugin layers its own session **on top**:
+dsh 0.2.1 / 0.2.2 ship their own browser auth (a launch token exchanged for a 30-day signed cookie, required by both `/api` and the index, with `/api` also passing the Host/Origin fence first). This plugin layers its own session **on top**:
 
 - **Wiring**: `connection.admit` (`/api` + API WS upgrades) and `connection.authorizeIndex` (index) — see [How it works](#-how-it-works).
+- **Request shape**: 0.2.1 passes node:http requests to `authorizeIndex`; 0.2.2 passes a Fetch `Request`. Both go through `requestHeader()`, which is what 2.3.1 relies on to end the login loop.
+- **Renewal**: `POST /_auth/renew` (the heartbeat) works on both versions; 0.2.1 additionally renews on an index load, while 0.2.2's index response is built upstream so only the heartbeat renews.
 - **Credentials and sessions**: `scrypt` at rest, random signing secret, password change signs everyone out — see [Credentials and sessions](#-credentials-and-sessions).
 - **Trust fence**: unchanged. `--trusted-host` declares public IPs/domains; with `--host 0.0.0.0` the plugin derives LAN authorities from the NICs and `start.sh` probes the public IP. An undeclared Host gets 403 on `/api`.
 - **Session-only mode**: with `DSH_AUTH_REQUIRE_SESSION=1` the launch token and the native 30-day cookie stop working, leaving only the revocable plugin session.
@@ -415,7 +434,7 @@ dsh 0.2.1 ships its own browser auth (a launch token exchanged for a 30-day sign
 
 ### Security boundaries of wildcard binding
 
-dsh 0.2.1 rejects `0.0.0.0` on the grounds that exposing every interface amplifies remote-code-execution risk. To keep the one-command public/LAN workflow, this plugin **widens the `WebServer.Config.host` schema in place on the boot path** and treats the login gate above as the compensating control. Keep in mind:
+dsh 0.2.1 / 0.2.2 reject `0.0.0.0` on the grounds that exposing every interface amplifies remote-code-execution risk. To keep the one-command public/LAN workflow, this plugin **widens the `WebServer.Config.host` schema in place on the boot path** and treats the login gate above as the compensating control. Keep in mind:
 
 1. **This is not an upstream-supported configuration.** The schema shape may change on a dsh upgrade; when widening fails the plugin fails loudly instead of degrading silently.
 2. **Login is not a substitute for network isolation.** When exposing to the internet, use HTTPS and a firewall/security group, and change the generated password.
@@ -473,6 +492,8 @@ date
 
 If you were working and got kicked out: sessions have an absolute cap, so after `DSH_AUTH_MAX_DAYS` (7 by default) from login you must sign in again; a tab that stays in the background or sees no input for longer than `DSH_AUTH_IDLE_HOURS` (24 by default) also expires.
 
+> If this started right after upgrading dsh to 0.2.2-rc.1, with no error message on the page, it is the known plugin `2.3.0` compatibility defect — upgrade the plugin to `2.3.1`. See item 8 below.
+
 #### 3. Forgot the password / want to rename the administrator
 
 ```bash
@@ -504,17 +525,17 @@ dsh --profile web --dump-config | grep -A3 web-startup
 
 Confirm that `web-startup` is disabled and `public-access-web-startup` is inserted. If it still fails:
 
-- upgrade dsh to 0.2.1-rc.2;
+- upgrade dsh to 0.2.1-rc.2 or 0.2.2-rc.1 (dsh 0.2.2 needs plugin 2.3.1+);
 - or bind a concrete NIC address: `--host 192.168.1.5`;
 - or let dsh listen on `127.0.0.1` and expose it through nginx.
 
 #### 5. The login POST returns 405 at `/_auth/_auth/login`
 
-2.1.0 used the wrong relative path (`_auth/login`) in the login form, so `/_auth/login` resolved to `/_auth/_auth/login`. 2.1.1 switched to the sibling `login` and fixed the relative redirects after login and logout. After upgrading to 2.3.0, force-reload the login page (or clear the cache):
+2.1.0 used the wrong relative path (`_auth/login`) in the login form, so `/_auth/login` resolved to `/_auth/_auth/login`. 2.1.1 switched to the sibling `login` and fixed the relative redirects after login and logout. After upgrading to 2.3.1, force-reload the login page (or clear the cache):
 
 ```bash
 dsh plugin --profile web remove dsh-public-access
-dsh plugin --profile web add @timgong/dsh-public-access@2.3.0
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
 sudo systemctl restart dsh
 ```
 
@@ -538,7 +559,24 @@ That is dsh's Host/Origin fence, not a failed plugin login. Add the authority fr
 | Plain-text `forbidden` | dsh Host fence | Add `--trusted-host` |
 | 403 page on the login POST | Plugin rejected an untrusted Host | Add `--trusted-host` |
 
-#### 8. WebSocket connections fail behind nginx
+#### 8. A correct username and password still land back on the login page (dsh 0.2.2-rc.1)
+
+This is the compatibility defect in plugin `2.3.0` and older, fixed in `2.3.1`. Tell the cases apart by what the page says:
+
+- **No error at all**, address bar back at `/_auth/login`: this defect (login succeeded, the index gate could not read the cookie). Upgrade the plugin to `2.3.1`.
+- **"Wrong username or password"**: the password really is wrong — see section 3 above (credential file / `auth-reset`).
+- **"Untrusted host"**: the Host/Origin fence; add `--trusted-host`.
+
+Check the server directly (log in, then request the index with the cookie):
+
+```bash
+curl -si -c /tmp/dsh.cookie -d 'username=admin&password=your-password' http://127.0.0.1:3080/_auth/login | head -5
+curl -si -b /tmp/dsh.cookie http://127.0.0.1:3080/ | head -5
+```
+
+`200` with HTML on the second call is healthy; `302` + `Location: ./_auth/login` means the old plugin is still installed.
+
+#### 9. WebSocket connections fail behind nginx
 
 Make sure the nginx configuration carries WebSocket support:
 

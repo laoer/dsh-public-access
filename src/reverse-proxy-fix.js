@@ -27,6 +27,38 @@ export const PASSWORD_PATH = '/_auth/password';
 // link cannot set it, and same-origin fetch does not need a preflight for it.
 const RENEW_HEADER = 'x-dsh-renew';
 /**
+ * Read one request header from either shape dsh hands an auth gate.
+ *
+ * dsh 0.2.1 called `connection.authorizeIndex` with the node:http
+ * `IncomingMessage` itself, whose `headers` is a plain lowercase-keyed object.
+ * dsh 0.2.2 serves the SPA through a webserver *resource* instead: the host
+ * webserver maps the HTTP request to a Fetch `Request` before the fallback
+ * runs, so `headers` is a `Headers` instance. Property access then yields
+ * `undefined` instead of throwing, which silently turns "this browser holds a
+ * valid session" into "no session" and bounces every signed-in visit back to
+ * `/_auth/login` — the login-loop symptom. Reading both shapes is what keeps
+ * the gate version-agnostic.
+ * @param request a node:http request or a Fetch `Request`.
+ * @param name lowercase header name (node lowercases its keys; `Headers.get` is
+ *   case-insensitive).
+ * @returns the value, or `undefined` when absent.
+ */
+export function requestHeader(request, name) {
+    const headers = request?.headers;
+    if (headers === undefined || headers === null)
+        return undefined;
+    if (typeof headers.get === 'function') {
+        const value = headers.get(name);
+        return typeof value === 'string' ? value : undefined;
+    }
+    const value = headers[name];
+    if (typeof value === 'string')
+        return value;
+    if (Array.isArray(value))
+        return value.join(', ');
+    return undefined;
+}
+/**
  * Whether the plugin session is the *only* accepted credential.
  *
  * Off by default: the printed launch-token URL keeps working as an alternate
@@ -82,7 +114,7 @@ function cookieMaxAge(expiresAt, now = Date.now()) {
 }
 /** Only the injected heartbeat may renew; require its header and a same-site fetch. */
 function renewalAllowed(req) {
-    if (req.headers?.[RENEW_HEADER] !== '1')
+    if (requestHeader(req, RENEW_HEADER) !== '1')
         return false;
     return sameSiteFetch(req);
 }
@@ -96,7 +128,7 @@ function renewalAllowed(req) {
  * against the session cookie anyway.
  */
 function sameSiteFetch(req) {
-    const site = req.headers?.['sec-fetch-site'];
+    const site = requestHeader(req, 'sec-fetch-site');
     if (typeof site !== 'string')
         return true;
     return site === 'same-origin' || site === 'same-site' || site === 'none';
@@ -120,7 +152,7 @@ function handleRenewRoute(ctx, req, res) {
         res.end('forbidden');
         return;
     }
-    const info = inspectSession(req.headers.cookie);
+    const info = inspectSession(requestHeader(req, 'cookie'));
     if (info === undefined) {
         res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end('unauthorized');
@@ -170,8 +202,8 @@ function requestLocale(req) {
     }
     const locale = resolveLocale({
         lang,
-        cookieHeader: req.headers.cookie,
-        acceptLanguage: req.headers['accept-language']
+        cookieHeader: requestHeader(req, 'cookie'),
+        acceptLanguage: requestHeader(req, 'accept-language')
     });
     return { locale, explicit: parseLocale(lang) !== undefined };
 }
@@ -276,7 +308,7 @@ function handleLoginRoute(ctx, req, res) {
         if (!trusted) {
             const { locale } = requestLocale(req);
             res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-            res.end(getLoginPage(locale, loginMessages(locale).untrustedHost(req.headers.host ?? 'unknown')));
+            res.end(getLoginPage(locale, loginMessages(locale).untrustedHost(requestHeader(req, 'host') ?? 'unknown')));
             return;
         }
         if (validateLogin(username, password)) {
@@ -311,7 +343,7 @@ function handlePasswordRoute(ctx, req, res) {
     if (req.method === 'GET') {
         // The settings panel reads identity, the deployment locale, and its copy
         // from here, so the panel needs no duplicated translations.
-        if (!validateSession(req.headers.cookie)) {
+        if (!validateSession(requestHeader(req, 'cookie'))) {
             sendJson(res, 401, { ok: false, code: 'session-required', error: messages.sessionRequired });
             return;
         }
@@ -328,13 +360,13 @@ function handlePasswordRoute(ctx, req, res) {
         res.end();
         return;
     }
-    if (!validateSession(req.headers.cookie)) {
+    if (!validateSession(requestHeader(req, 'cookie'))) {
         sendJson(res, 401, { ok: false, code: 'session-required', error: messages.sessionRequired });
         return;
     }
     // Same-site JSON only: a cross-site form cannot send this content type, so
     // the endpoint needs no separate CSRF token.
-    const contentType = String(req.headers['content-type'] ?? '');
+    const contentType = requestHeader(req, 'content-type') ?? '';
     if (!contentType.toLowerCase().includes('application/json')) {
         sendJson(res, 415, { ok: false, code: 'json-required', error: messages.requestRejected });
         return;
@@ -417,7 +449,7 @@ function handleLogoutRoute(ctx, req, res) {
     }
     const secure = isSecureRequest(ctx, req);
     const cookies = [sessionCookie(SESSION_COOKIE, '', 0, secure)];
-    const header = req.headers.cookie;
+    const header = requestHeader(req, 'cookie');
     if (header) {
         const seen = new Set([SESSION_COOKIE]);
         for (const segment of header.split(';')) {
@@ -444,10 +476,17 @@ function handleLogoutRoute(ctx, req, res) {
 /**
  * Layer the plugin session onto the connection auth gate.
  *
- * dsh 0.2.1 routes `/api` and API WebSocket upgrades through
+ * dsh 0.2.1 and 0.2.2 route `/api` and API WebSocket upgrades through
  * `connection.admit`, and index requests through `connection.authorizeIndex`.
  * A valid plugin session is admitted as the process owner peer; everything
  * else falls through to the native launch-token / signed-cookie gate.
+ *
+ * The two versions do not hand `authorizeIndex` the same request: 0.2.1 passes
+ * the node:http request, while 0.2.2's frontend-static fallback is a webserver
+ * *resource* and receives a Fetch `Request` (plus a stand-in response that only
+ * implements `writeHead`/`end`). Every read here therefore goes through
+ * {@link requestHeader}, and the renewal is skipped when that stand-in has no
+ * `setHeader` — the injected heartbeat is the renewal path there.
  *
  * The Host/Origin fence still applies: an authenticated request whose Host is
  * not trusted is rejected exactly as before. On older versions without
@@ -482,7 +521,7 @@ export function installConnectionAuth(conn, options = {}) {
             catch {
                 trusted = false;
             }
-            if (trusted && validate(req.headers.cookie))
+            if (trusted && validate(requestHeader(req, 'cookie')))
                 return { peer: conn.browserPeer };
             if (sessionOnly)
                 return { rejection: 401 };
@@ -492,7 +531,7 @@ export function installConnectionAuth(conn, options = {}) {
     else {
         // 0.1.x compatibility: `/api` was gated by requestRejection there.
         conn.requestRejection = (req) => {
-            if (validate(req.headers.cookie))
+            if (validate(requestHeader(req, 'cookie')))
                 return undefined;
             if (sessionOnly)
                 return 401;
@@ -500,11 +539,12 @@ export function installConnectionAuth(conn, options = {}) {
         };
     }
     conn.authorizeIndex = (req, res) => {
-        if (validate(req.headers.cookie)) {
+        const cookie = requestHeader(req, 'cookie');
+        if (validate(cookie)) {
             // A page load is the one place the gate has a response object, so it is
             // also a free renewal point for browsers that never run the heartbeat
             // (JS disabled, or an index rendered by another deployment).
-            const info = inspect(req.headers.cookie);
+            const info = inspect(cookie);
             if (info !== undefined)
                 renewOnIndex(options.ctx, req, res, info);
             return true;
@@ -537,28 +577,68 @@ export function installConnectionAuth(conn, options = {}) {
  * Opt-in, because it reaches into the harness's route tables. Two pieces:
  * routes registered after activation are wrapped on the way in, and routes
  * that already exist (another plugin may have won the activation race) are
- * wrapped in place. Only exact/prefix/upgrade routes are touched — the
- * fallback seat serves the SPA shell and its static assets, and the shell is
- * already gated by `authorizeIndex`.
+ * wrapped in place. Both route currencies are covered — node:http handler
+ * routes, and the Fetch `Response` resources dsh 0.2.2 may register instead —
+ * while only exact/prefix/upgrade routes are touched: the fallback seat serves
+ * the SPA shell and its static assets, and the shell is already gated by
+ * `authorizeIndex`.
  * @param ctx the plugin context (for `webServer`).
  * @param isPublicRoute paths that must stay reachable without a session.
  * @returns a cleanup function that restores the original registration methods.
  */
 function guardOtherRoutes(ctx, isPublicRoute) {
     const webserver = ctx.webServer;
+    /**
+     * Wrap a webserver *resource* route. dsh 0.2.2 routes may answer with a Fetch
+     * `Response` instead of owning a node:http response, so they cannot be
+     * guarded through `writeHead`; the refusal is expressed in the resource's own
+     * currency. An in-process read arrives with the Peer its caller already
+     * admitted, so it is left to the resource.
+     * @param route the route object to wrap in place.
+     * @returns the same route.
+     */
+    const wrapResource = (route) => {
+        if (route === null || typeof route !== 'object')
+            return route;
+        if (typeof route.path === 'string' && isPublicRoute(route.path))
+            return route;
+        if (typeof route.resource !== 'function')
+            return route;
+        const resource = route.resource;
+        route.resource = (request, peer) => {
+            if (peer !== undefined || validateSession(requestHeader(request, 'cookie'))) {
+                return resource(request, peer);
+            }
+            const isNavigation = (request.method === 'GET' || request.method === 'HEAD') &&
+                String(requestHeader(request, 'accept') ?? '').includes('text/html');
+            if (isNavigation) {
+                return new Response(null, {
+                    status: 302,
+                    headers: { 'Cache-Control': 'no-store', Location: '/_auth/login' }
+                });
+            }
+            return new Response(JSON.stringify({ error: 'unauthorized' }), {
+                status: 401,
+                headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }
+            });
+        };
+        return route;
+    };
     const wrap = (route) => {
         if (route === null || typeof route !== 'object')
             return route;
         if (typeof route.path === 'string' && isPublicRoute(route.path))
             return route;
+        if (typeof route.resource === 'function')
+            return wrapResource(route);
         if (typeof route.handler !== 'function')
             return route;
         const handler = route.handler;
         route.handler = function guarded(req, res) {
-            if (validateSession(req.headers.cookie))
+            if (validateSession(requestHeader(req, 'cookie')))
                 return handler(req, res);
             const isNavigation = (req.method === 'GET' || req.method === 'HEAD') &&
-                String(req.headers.accept ?? '').includes('text/html');
+                String(requestHeader(req, 'accept') ?? '').includes('text/html');
             if (isNavigation) {
                 res.writeHead(302, { 'Cache-Control': 'no-store', Location: '/_auth/login' });
                 res.end();
@@ -579,7 +659,7 @@ function guardOtherRoutes(ctx, isPublicRoute) {
             return route;
         const handler = route.handler;
         route.handler = (req, socket, head) => {
-            if (!validateSession(req.headers.cookie)) {
+            if (!validateSession(requestHeader(req, 'cookie'))) {
                 socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
                 return undefined;
             }
@@ -740,7 +820,7 @@ function announceBootstrap(result) {
     }
 }
 export function apply(ctx) {
-    console.log('[reverse-proxy-fix] Adapting to dsh 0.2.1 browser auth...');
+    console.log('[reverse-proxy-fix] Adapting to dsh 0.2.1/0.2.2 browser auth...');
     const webServer = ctx.webServer;
     // Resolve the sliding-renewal policy once so a malformed override fails at
     // startup instead of weakening the session silently per request.
@@ -776,10 +856,12 @@ export function apply(ctx) {
         handler: (req, res) => handlePasswordRoute(ctx, req, res)
     }), 'reverse-proxy-fix: /_auth/password route');
     // ── Drive the connection auth gate with the plugin session ───────────────
-    // dsh 0.2.1 admits API requests and upgrades through connection.admit, and
-    // index requests through connection.authorizeIndex. We layer the plugin
-    // session on top: a valid session is admitted as the owner browser peer,
-    // and otherwise the native token / cookie flow runs unchanged.
+    // dsh 0.2.1 and 0.2.2 admit API requests and upgrades through
+    // connection.admit, and index requests through connection.authorizeIndex.
+    // We layer the plugin session on top: a valid session is admitted as the
+    // owner browser peer, and otherwise the native token / cookie flow runs
+    // unchanged. installConnectionAuth reads headers from both the node:http
+    // request dsh 0.2.1 passes and the Fetch Request dsh 0.2.2 passes.
     const conn = ctx.get('connection');
     installConnectionAuth(conn, { ctx });
     // ── Third-party routes: guarded only when asked, always reported ─────────

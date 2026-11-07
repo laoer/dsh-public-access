@@ -137,8 +137,9 @@ export function apply(ctx) {
                 program.error(`error: ${error instanceof Error ? error.message : String(error)}`);
             }
         }
-        // dsh 0.2.1 rejects wildcard binds in the webserver config schema, and
-        // IPv6 / concrete literals are only accepted through the widened member.
+        // dsh 0.2.1 / 0.2.2 reject wildcard binds in the webserver config schema,
+        // and IPv6 / concrete literals are only accepted through the widened
+        // member.
         // The stock CLI rejects them too; our replacement exists precisely to opt
         // in, so widen the boot-path schema before providing the value the
         // `webserver` row validates.

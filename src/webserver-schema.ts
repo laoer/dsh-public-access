@@ -4,8 +4,8 @@ import { createRequire } from 'node:module'
 import z from '@deepseek-ai/schemastery'
 
 /**
- * dsh 0.2.1 rejects wildcard bind addresses inside
- * `@deepseek-ai/dsh-host-webserver`'s config schema, not only in its CLI.
+ * dsh 0.2.1 / 0.2.2 reject wildcard bind addresses inside
+ * `@deepseek-ai/dsh-host-webserver`'s config schema, not only in their CLI.
  * This bundle exists to expose the Web UI on a wildcard bind, so it widens
  * the boot-path `WebServer.Config.host` member in place before the
  * `webserver` row validates its config.
@@ -55,7 +55,7 @@ function isWidenedMember(value: unknown): boolean {
 
 /**
  * Replace the `host` member of a schemastery object schema with a union that
- * accepts IPv4/IPv6 literals — including the wildcard binds the stock 0.2.1
+ * accepts IPv4/IPv6 literals — including the wildcard binds the stock
  * member rejects. All other members, and every other consumer of the schema,
  * are untouched.
  * @param schema schemastery object schema with a `dict` property.
@@ -136,7 +136,7 @@ export function ensureWildcardBindSupport(baseUrl?: string | URL): boolean {
 }
 
 /**
- * Whether the boot-path webserver config declares the 0.2.1 `tls` field.
+ * Whether the boot-path webserver config declares the `tls` field (0.2.1+).
  * TLS and `--public-url` shipped in the same upstream line, so this one probe
  * gates both: on an older harness the flags would otherwise be accepted and
  * silently ignored.
@@ -209,8 +209,8 @@ export function normalizeBindHost(value: string): string {
 }
 
 /**
- * Fence authorities the stock 0.2.1 trust derivation no longer produces for a
- * wildcard bind. The list mirrors the surface the socket actually serves:
+ * Fence authorities the stock trust derivation no longer produces for a
+ * wildcard bind (0.2.1 dropped the LAN derivation). The list mirrors the surface the socket actually serves:
  * `0.0.0.0` gets every non-internal IPv4 address; `::` gets every
  * non-internal address (IPv6 bracketed, IPv4 plain); a concrete literal gets
  * its own authority. Loopback needs no entry.

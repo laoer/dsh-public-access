@@ -6,7 +6,7 @@ DeepSeek Harness 公网 / 局域网访问插件 — 支持 `0.0.0.0` 绑定、`-
 
 > **包名**：`@timgong/dsh-public-access`（fork 自 JNan-QQ/dsh-public-access）。
 >
-> **当前版本**：`2.3.0`（稳定版），适配 **dsh `>=0.2.1-rc.2 <0.3.0`**（实测基线 0.2.1-rc.5）。dsh 0.1.x 请继续使用插件 1.3.0。
+> **当前版本**：`2.3.1`（稳定版），适配 **dsh `>=0.2.1-rc.2 <0.3.0`**（实测基线 0.2.2-rc.1，同时兼容 0.2.1 线）。dsh 0.1.x 请继续使用插件 1.3.0。
 
 ## 📖 简介
 
@@ -15,15 +15,15 @@ DeepSeek Harness 公网 / 局域网访问插件 — 支持 `0.0.0.0` 绑定、`-
 - **网络绑定**：dsh 0.2.1 在 CLI 和 `webserver` 配置 schema 两处都拒绝通配地址；插件在 boot 路径上就地放宽 `WebServer.Config.host`，重新允许 `0.0.0.0` / `::`
 - **安全认证**：在 dsh 原生启动令牌 / 签名 Cookie 之上叠加用户名密码登录，插件会话滑动续期（空闲 24 小时失效、最长 7 天）
 - **凭据管理**：密码用 `scrypt` 存在 `$DSH_HOME/dsh-public-access.json`（`0600`），首次启动生成随机密码，改密在「设置 → 认证」里点两下完成，忘记密码用 `auth-reset` 恢复
-- **鉴权接入**：0.2.1 的 `/api` 走 `connection.admit` 而不是 `requestRejection`，插件把会话接入 `admit` 与 `authorizeIndex`
+- **鉴权接入**：dsh 0.2.1 / 0.2.2 的 `/api` 走 `connection.admit` 而不是 `requestRejection`，插件把会话接入 `admit` 与 `authorizeIndex`；0.2.2 的首页闸门拿到的是 Fetch `Request`，插件对两种请求形状都读得出会话
 - **前端兼容**：注入 `__DSH_TRANSPORT__.ownsHost` 与 `crypto.randomUUID` polyfill，保证非回环、明文 HTTP 访问下设置持久化与 RPC 正常
 
 ## ✨ 功能特性
 
 | 功能 | 说明 |
 |------|------|
-| 🌐 **全接口绑定** | 自定义 `web-startup` + 就地放宽 boot 路径的 webserver `host` schema，解除 dsh 0.2.1 对 `0.0.0.0` / `::` 的限制 |
-| 🔐 **登录认证** | 在 dsh 0.2.1 原生浏览器鉴权之上叠加用户名/密码登录；`dsh_session` 滑动续期：空闲 24 小时失效、最长 7 天（两者可配） |
+| 🌐 **全接口绑定** | 自定义 `web-startup` + 就地放宽 boot 路径的 webserver `host` schema，解除 dsh 0.2.1 / 0.2.2 对 `0.0.0.0` / `::` 的限制 |
+| 🔐 **登录认证** | 在 dsh 0.2.1 / 0.2.2 原生浏览器鉴权之上叠加用户名/密码登录；`dsh_session` 滑动续期：空闲 24 小时失效、最长 7 天（两者可配） |
 | 🗝️ **凭据文件** | 密码用 `scrypt` 存进 `$DSH_HOME/dsh-public-access.json`（`0600`），首次启动生成随机密码并写入 `.initial-password`；**没有默认密码** |
 | 🔧 **面板改密** | 设置面板「认证」页可改密码、退出登录；改密轮换会话密钥，其它浏览器立即登出 |
 | 🚦 **登录限速** | 单地址 5 次失败锁 30 秒 + 全局指数退避（`429` / `Retry-After`），回环调用方不受全局惩罚 |
@@ -39,7 +39,22 @@ DeepSeek Harness 公网 / 局域网访问插件 — 支持 `0.0.0.0` 绑定、`-
 
 ![设置面板 → 认证](docs/settings-panel.zh.png)
 
-## ⬆️ 升级到 2.3.0
+## ⬆️ 升级到 2.3.1
+
+> `2.3.1` 修复 **dsh 0.2.2-rc.1 上的登录死循环**：升级 dsh 后输入正确的用户名密码，页面闪一下又回到登录页、没有任何报错。`2.3.0` 及更早版本在 0.2.2-rc.1 上不可用，必须升级到 `2.3.1`。
+
+**原因**：0.2.2-rc.1 把 SPA 首页改由 webserver 的 *resource* 提供，`connection.authorizeIndex` 收到的请求从 node:http 请求变成了 Fetch `Request`（`headers` 是 `Headers` 实例）。插件原先读 `req.headers.cookie`，在 `Headers` 上得到的是 `undefined`，于是每次访问都被当成“未登录”：登录成功 → `302 /` → 首页闸门看不到 Cookie → `302 /_auth/login`，表现为一直停在登录页。`2.3.1` 用 `requestHeader()` 同时读取两种请求形状，并顺带把 `DSH_AUTH_PROTECT_ROUTES=1` 下的 resource 路由也纳入闸门。
+
+```bash
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
+sudo systemctl restart dsh   # 或重启你的 dsh --profile web 进程
+```
+
+- 不需要改密码、不需要重新播种凭据，现有 `dsh_session` 继续有效。
+- 验证：登录后 `GET /` 返回 `200`（而不是 `302` 到 `/_auth/login`），页面不再刷新回登录页。
+- 兼容性：`2.3.1` 同时兼容 dsh 0.2.1 线（`authorizeIndex` 仍按 node:http 请求处理）与 0.2.2 线，`engines` 不变。
+
+## ⬆️ 升级到 2.3.0（历史变更记录）
 
 > `2.3.0` 是稳定版：在 `2.2.0-beta` 的基础上重做凭据模型、加上登录限速与「设置 → 认证」面板。`@latest` 即指向本版本，`npm ... add @timgong/dsh-public-access` 不带版本号即是它。
 
@@ -67,7 +82,7 @@ DeepSeek Harness 公网 / 局域网访问插件 — 支持 `0.0.0.0` 绑定、`-
 ### 从 2.1.x / 2.2.0-beta 升级
 
 ```bash
-dsh plugin --profile web add @timgong/dsh-public-access@2.3.0
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
 sudo systemctl restart dsh   # 或重启你的 dsh --profile web 进程
 ```
 
@@ -82,7 +97,7 @@ sudo systemctl restart dsh   # 或重启你的 dsh --profile web 进程
 
 1. 先把 dsh 升级到 `0.2.1-rc.2` 或更新；
 2. 移除旧包：`dsh plugin --profile web remove dsh-public-access`；
-3. 安装新包：`dsh plugin --profile web add @timgong/dsh-public-access@2.3.0`（未发布 npm 时用 `github:laoer/dsh-public-access` 或本地路径）；
+3. 安装新包：`dsh plugin --profile web add @timgong/dsh-public-access@2.3.1`（未发布 npm 时用 `github:laoer/dsh-public-access` 或本地路径）；
 4. 重启 `dsh --profile web`，从日志或 `~/.dsh/dsh-public-access.initial-password` 取随机密码登录；
 5. 确认启动日志没有 `webserver: ... wildcard ...`，且访问 `/` 会跳转 `/_auth/login`。
 
@@ -94,7 +109,7 @@ sudo systemctl restart dsh   # 或重启你的 dsh --profile web 进程
 
 ```bash
 # 已发布到 npm 时（预发布请写显式版本号）
-dsh plugin --profile web add @timgong/dsh-public-access@2.3.0
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
 
 # 未发布 npm 时，从 GitHub 仓库安装（pnpm 读取仓库里的 package.json）
 dsh plugin --profile web add github:laoer/dsh-public-access
@@ -316,13 +331,15 @@ server {
 
 ### 三道闸门，插件只接两道
 
-dsh 0.2.1 的 Web 入口按请求类型分成三条路，插件把会话接入其中两条，第三条原样留给上游：
+dsh 0.2.1 / 0.2.2 的 Web 入口按请求类型分成三条路，插件把会话接入其中两条，第三条原样留给上游：
 
 | 请求 | dsh 的闸门 | 插件的行为 |
 |---|---|---|
 | `/api` 与 API WebSocket 升级 | `connection.admit(req)` | 会话有效 → 以 `browserPeer`（owner 身份）准入；无效 → 交回上游原生判定 |
-| `/` 与 `index.html` | `connection.authorizeIndex(req, res)` | 会话有效 → 放行，并在这次加载里顺带续期；无效 → `302 /_auth/login` |
-| 静态资源、插件自有路由、`/connect` | 上游不设防 | 默认不介入（`DSH_AUTH_PROTECT_ROUTES=1` 可把第三方路由也包住） |
+| `/` 与 `index.html` | `connection.authorizeIndex(req, res)` | 会话有效 → 放行（0.2.1 还会顺带续期）；无效 → `302 /_auth/login` |
+| 静态资源、插件自有路由、`/connect` | 上游不设防 | 默认不介入（`DSH_AUTH_PROTECT_ROUTES=1` 可把第三方路由也包住，含 0.2.2 的 resource 路由） |
+
+> **0.2.1 与 0.2.2 的差别**：0.2.1 把 node:http 的 `req` / `res` 直接交给 `authorizeIndex`；0.2.2 的 `frontend-static` 改成 webserver resource，交来的是 Fetch `Request` 和一个只实现 `writeHead` / `end` 的替身响应。插件内部统一用 `requestHeader()` 读头，两种形状都能识别会话。0.2.2 下首页响应由上游构造、插件无法写入 `Set-Cookie`，因此首页加载不再续期，滑动续期由注入的心跳 `POST /_auth/renew` 负责（登录页/面板不依赖它）。
 
 ```text
 浏览器
@@ -405,11 +422,13 @@ dsh webserver ──► connection.authorizeIndex ──► 有效 ─► 渲染
 
 ## 🔒 安全说明
 
-### 认证机制（dsh 0.2.1 适配）
+### 认证机制（dsh 0.2.1 / 0.2.2 适配）
 
-dsh 0.2.1 自带一套原生浏览器鉴权（启动令牌换 30 天签名 Cookie，`/api` 与 index 都要它，`/api` 还先过 Host/Origin 栅栏）。本插件在它**之上**叠加自己的会话：
+dsh 0.2.1 / 0.2.2 自带一套原生浏览器鉴权（启动令牌换 30 天签名 Cookie，`/api` 与 index 都要它，`/api` 还先过 Host/Origin 栅栏）。本插件在它**之上**叠加自己的会话：
 
 - **接入点**：`connection.admit`（`/api` + API WS 升级）与 `connection.authorizeIndex`（index），详见 [工作原理](#-工作原理)。
+- **请求形状**：0.2.1 的 `authorizeIndex` 收到 node:http 请求，0.2.2 收到 Fetch `Request`；插件对两者一视同仁（`requestHeader()`），这也是 2.3.1 修复登录死循环的关键。
+- **续期**：`POST /_auth/renew`（心跳）在两种版本上都可用；0.2.1 额外在首页加载时续期，0.2.2 的首页响应由上游构造，只能在心跳里续。
 - **凭据与会话**：`scrypt` 存盘、随机密钥签名、改密即全端下线，详见 [认证与凭据](#-认证与凭据)。
 - **信任栅栏**：Host/Origin 栅栏照常生效。`--trusted-host` 声明公网 IP / 域名；`--host 0.0.0.0` 时 LAN 地址由插件按网卡推导，`start.sh` 另外探测公网 IP。未声明的 Host 访问 `/api` 得到 403。
 - **唯一凭据模式**：`DSH_AUTH_REQUIRE_SESSION=1` 时启动令牌与原生 30 天 Cookie 都不再放行，只剩可撤销的插件会话。
@@ -417,7 +436,7 @@ dsh 0.2.1 自带一套原生浏览器鉴权（启动令牌换 30 天签名 Cooki
 
 ### 通配绑定的安全边界
 
-dsh 0.2.1 明确拒绝 `0.0.0.0`，理由是把所有接口暴露到网络会放大远程代码执行风险。本插件为了保留“一键公网/局域网访问”的能力，**在 boot 路径上就地放宽了 `WebServer.Config.host` schema**，并用上面的登录认证作为补偿控制。请理解：
+dsh 0.2.1 / 0.2.2 明确拒绝 `0.0.0.0`，理由是把所有接口暴露到网络会放大远程代码执行风险。本插件为了保留“一键公网/局域网访问”的能力，**在 boot 路径上就地放宽了 `WebServer.Config.host` schema**，并用上面的登录认证作为补偿控制。请理解：
 
 1. **这不是上游支持的配置方式**，升级 dsh 后 schema 形状可能变化；放宽失败时插件会 fail loud，不会静默降级。
 2. **登录认证不能替代网络隔离**。暴露到公网时请使用 HTTPS、防火墙/安全组，并修改默认密码。
@@ -475,6 +494,8 @@ date
 
 如果是一直用着突然被踢：会话有绝对上限，登录满 `DSH_AUTH_MAX_DAYS`（默认 7）天后必须重新登录；标签页长期在后台或长时间无操作，超过 `DSH_AUTH_IDLE_HOURS`（默认 24）小时也会失效。
 
+> **升级 dsh 到 0.2.2-rc.1 之后才出现、且页面没有任何报错**：这是插件 `2.3.0` 的已知兼容缺陷，升级插件到 `2.3.1` 即可，详见下面第 8 条。
+
 #### 3. 忘记密码 / 想换用户名
 
 ```bash
@@ -509,17 +530,17 @@ dsh --profile web --dump-config | grep -A3 web-startup
 
 确认 `web-startup` 已 disabled、`public-access-web-startup` 已插入。仍失败时：
 
-- 升级 dsh 到 0.2.1-rc.2；
+- 升级 dsh 到 0.2.1-rc.2 或 0.2.2-rc.1（dsh 0.2.2 需要插件 2.3.1+）；
 - 或改用具体网卡地址：`--host 192.168.1.5`；
 - 或让 dsh 监听 `127.0.0.1`，由 nginx 暴露公网。
 
 #### 5. 登录 POST 返回 405，地址是 `/_auth/_auth/login`
 
-2.1.0 的登录表单使用了错误的相对路径（`_auth/login`），从 `/_auth/login` 会拼成 `/_auth/_auth/login`。2.1.1 已改为同级 `login`，并修正登录成功/登出的相对跳转。升级到 2.3.0 后强制刷新登录页（或清缓存）：
+2.1.0 的登录表单使用了错误的相对路径（`_auth/login`），从 `/_auth/login` 会拼成 `/_auth/_auth/login`。2.1.1 已改为同级 `login`，并修正登录成功/登出的相对跳转。升级到 2.3.1 后强制刷新登录页（或清缓存）：
 
 ```bash
 dsh plugin --profile web remove dsh-public-access
-dsh plugin --profile web add @timgong/dsh-public-access@2.3.0
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
 sudo systemctl restart dsh
 ```
 
@@ -543,7 +564,24 @@ curl -v -b "dsh_session=your-session" http://localhost:3080/api/status
 | 纯文本 `forbidden` | dsh Host 栅栏 | 补 `--trusted-host` |
 | 登录 POST 返回 403 页面 | 插件检测到 Host 不受信 | 补 `--trusted-host` |
 
-#### 8. nginx 代理后 WebSocket 连接失败
+#### 8. 输入正确的用户名密码后，页面又回到登录页（dsh 0.2.2-rc.1）
+
+这是插件 `2.3.0` 及更早版本的兼容性缺陷，已由 `2.3.1` 修复。按页面提示区分：
+
+- **没有任何错误提示**、地址栏回到 `/_auth/login`：正是该缺陷（登录成功，但首页闸门读不到 Cookie）。升级插件到 `2.3.1`。
+- **提示「用户名或密码错误」**：密码确实不对，见上面第 3 节（凭据文件 / `auth-reset`）。
+- **提示 Host 不受信**：Host/Origin 栅栏，补 `--trusted-host`。
+
+服务端快速确认（登录后手动带 Cookie 请求首页）：
+
+```bash
+curl -si -c /tmp/dsh.cookie -d 'username=admin&password=你的密码' http://127.0.0.1:3080/_auth/login | head -5
+curl -si -b /tmp/dsh.cookie http://127.0.0.1:3080/ | head -5
+```
+
+第二条返回 `200` 且有 HTML 即正常；若是 `302` + `Location: ./_auth/login`，说明跑的还是旧版插件。
+
+#### 9. nginx 代理后 WebSocket 连接失败
 
 确保 nginx 配置包含 WebSocket 支持：
 ```nginx
@@ -578,7 +616,7 @@ dsh-public-access/
 │   ├── public-url.js          # --public-url 校验（与 stock 规则一致）
 │   └── client/index.js        # 浏览器半：（设置 → 认证）面板，__ModuleLoader__ 格式，无 React 打包
 ├── docs/                      # 截图等静态资源（随 npm 包发布）
-├── test/                      # node:test 单元测试（83 个）
+├── test/                      # node:test 单元测试（90 个）
 ├── tsconfig.json              # 类型检查配置（noEmit）
 ├── tsconfig.build.json        # 构建配置（就地生成 src/*.js；不含 client）
 ├── tsconfig.client.json       # 客户端半构建（moduleDetection: legacy，产出经典脚本）

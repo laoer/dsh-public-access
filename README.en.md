@@ -6,7 +6,7 @@ Public / LAN access plugin for DeepSeek Harness — `0.0.0.0` binding, `--public
 
 > **Package**: `@timgong/dsh-public-access` (forked from JNan-QQ/dsh-public-access).
 >
-> **Current version**: `2.3.1` (stable), targeting **dsh `>=0.2.1-rc.2 <0.3.0`** (verified on 0.2.2-rc.1, still compatible with the 0.2.1 line). Stay on plugin 1.3.0 for dsh 0.1.x.
+> **Current version**: `2.3.2` (stable), targeting **dsh `>=0.2.1-rc.2 <0.3.0`** (verified on 0.2.2-rc.5, still compatible with the 0.2.1 line and earlier 0.2.2 RCs). Stay on plugin 1.3.0 for dsh 0.1.x.
 
 ## 📖 Overview
 
@@ -34,7 +34,19 @@ Settings → Auth (live screenshot on dsh 0.2.1-rc.5; the Chinese build is [`doc
 
 ![Settings → Auth](docs/settings-panel.en.png)
 
-## ⬆️ Upgrading to 2.3.1
+## ⬆️ Upgrading to 2.3.2
+
+> `2.3.2` is a **metadata and verification** release with no runtime changes: it updates the dsh compatibility claims and adds a regression test for dsh `0.2.2-rc.5`. Credentials, configuration, and `engines` (`>=0.2.1-rc.2 <0.3.0`) are unchanged; a deployment that already runs `2.3.1` **does not need to upgrade**, and upgrading does not change behaviour.
+
+```bash
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.2
+sudo systemctl restart dsh   # or restart your dsh --profile web process
+```
+
+- Verified surface on dsh `0.2.2-rc.5`: wildcard binding (in-place `WebServer.Config.host` widening), the index gate and login redirect, `/api` admission, `DSH_AUTH_PROTECT_ROUTES=1`, TLS, and the Settings → Auth panel.
+- Regression test: `test/dsh-0.2.2-rc.5-compat.test.js` pins the rc.5 `WebServer.Config` declarations, the `webStartup` field set, the `webserver/index-inject` row union, the client-bundle discovery rule, and the `engines` range, so a later dsh release that breaks those surfaces fails there.
+
+## ⬆️ Upgrading to 2.3.1 (historical)
 
 > `2.3.1` fixes the **login loop on dsh 0.2.2-rc.1**: after upgrading dsh, entering the correct username and password bounces straight back to the login page with no error. `2.3.0` and older cannot be used on 0.2.2-rc.1; upgrade to `2.3.1`.
 
@@ -77,7 +89,7 @@ sudo systemctl restart dsh   # or restart your dsh --profile web process
 ### From 2.1.x / 2.2.0-beta
 
 ```bash
-dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.2
 sudo systemctl restart dsh   # or restart your dsh --profile web process
 ```
 
@@ -92,7 +104,7 @@ The 0.1.x → 0.2.1 upstream auth entry point and behaviour both changed; 2.0.0 
 
 1. upgrade dsh to `0.2.1-rc.2` or newer;
 2. `dsh plugin --profile web remove dsh-public-access`;
-3. `dsh plugin --profile web add @timgong/dsh-public-access@2.3.1` (or `github:laoer/dsh-public-access` / a local path before it is on npm);
+3. `dsh plugin --profile web add @timgong/dsh-public-access@2.3.2` (or `github:laoer/dsh-public-access` / a local path before it is on npm);
 4. restart `dsh --profile web` and sign in with the generated password from the log or `~/.dsh/dsh-public-access.initial-password`;
 5. confirm the startup log has no `webserver: ... wildcard ...` and that `/` redirects to `/_auth/login`.
 
@@ -104,7 +116,7 @@ Still on dsh 0.1.x? Stay on plugin 1.3.0; do not upgrade to 2.x.
 
 ```bash
 # When published to npm
-dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.2
 
 # From GitHub (pnpm reads the package.json in the repository)
 dsh plugin --profile web add github:laoer/dsh-public-access
@@ -525,7 +537,7 @@ dsh --profile web --dump-config | grep -A3 web-startup
 
 Confirm that `web-startup` is disabled and `public-access-web-startup` is inserted. If it still fails:
 
-- upgrade dsh to 0.2.1-rc.2 or 0.2.2-rc.1 (dsh 0.2.2 needs plugin 2.3.1+);
+- upgrade dsh to 0.2.1-rc.2 or the 0.2.2 line (tested on 0.2.2-rc.5; dsh 0.2.2 needs plugin 2.3.1+);
 - or bind a concrete NIC address: `--host 192.168.1.5`;
 - or let dsh listen on `127.0.0.1` and expose it through nginx.
 

@@ -6,7 +6,7 @@ DeepSeek Harness 公网 / 局域网访问插件 — 支持 `0.0.0.0` 绑定、`-
 
 > **包名**：`@timgong/dsh-public-access`（fork 自 JNan-QQ/dsh-public-access）。
 >
-> **当前版本**：`2.3.1`（稳定版），适配 **dsh `>=0.2.1-rc.2 <0.3.0`**（实测基线 0.2.2-rc.1，同时兼容 0.2.1 线）。dsh 0.1.x 请继续使用插件 1.3.0。
+> **当前版本**：`2.3.2`（稳定版），适配 **dsh `>=0.2.1-rc.2 <0.3.0`**（实测基线 0.2.2-rc.5，同时兼容 0.2.1 线与 0.2.2 早期 rc）。dsh 0.1.x 请继续使用插件 1.3.0。
 
 ## 📖 简介
 
@@ -39,7 +39,19 @@ DeepSeek Harness 公网 / 局域网访问插件 — 支持 `0.0.0.0` 绑定、`-
 
 ![设置面板 → 认证](docs/settings-panel.zh.png)
 
-## ⬆️ 升级到 2.3.1
+## ⬆️ 升级到 2.3.2
+
+> `2.3.2` 是**元数据与验证**版本，没有运行时改动：只更新了 dsh 兼容性声明，并补了一个针对 dsh `0.2.2-rc.5` 的回归测试。凭据、配置与 `engines`（`>=0.2.1-rc.2 <0.3.0`）均未变化；已在 `2.3.1` 上运行正常的部署**无需升级**，升级也不会改变行为。
+
+```bash
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.2
+sudo systemctl restart dsh   # 或重启你的 dsh --profile web 进程
+```
+
+- 实测范围：dsh `0.2.2-rc.5` 上的通配绑定（`WebServer.Config.host` 就地加宽）、首页闸门与登录跳转、`/api` 放行、`DSH_AUTH_PROTECT_ROUTES=1`、TLS、以及「设置 → 认证」面板均已逐项验证。
+- 回归测试：`test/dsh-0.2.2-rc.5-compat.test.js` 固定 rc.5 的 `WebServer.Config` 声明、`webStartup` 字段集合、`webserver/index-inject` 行联合、客户端 bundle 发现规则与 `engines` 范围，后续 dsh 升级在这些面上出现破坏时会在这里失败。
+
+## ⬆️ 升级到 2.3.1（历史变更记录）
 
 > `2.3.1` 修复 **dsh 0.2.2-rc.1 上的登录死循环**：升级 dsh 后输入正确的用户名密码，页面闪一下又回到登录页、没有任何报错。`2.3.0` 及更早版本在 0.2.2-rc.1 上不可用，必须升级到 `2.3.1`。
 
@@ -82,7 +94,7 @@ sudo systemctl restart dsh   # 或重启你的 dsh --profile web 进程
 ### 从 2.1.x / 2.2.0-beta 升级
 
 ```bash
-dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.2
 sudo systemctl restart dsh   # 或重启你的 dsh --profile web 进程
 ```
 
@@ -97,7 +109,7 @@ sudo systemctl restart dsh   # 或重启你的 dsh --profile web 进程
 
 1. 先把 dsh 升级到 `0.2.1-rc.2` 或更新；
 2. 移除旧包：`dsh plugin --profile web remove dsh-public-access`；
-3. 安装新包：`dsh plugin --profile web add @timgong/dsh-public-access@2.3.1`（未发布 npm 时用 `github:laoer/dsh-public-access` 或本地路径）；
+3. 安装新包：`dsh plugin --profile web add @timgong/dsh-public-access@2.3.2`（未发布 npm 时用 `github:laoer/dsh-public-access` 或本地路径）；
 4. 重启 `dsh --profile web`，从日志或 `~/.dsh/dsh-public-access.initial-password` 取随机密码登录；
 5. 确认启动日志没有 `webserver: ... wildcard ...`，且访问 `/` 会跳转 `/_auth/login`。
 
@@ -109,7 +121,7 @@ sudo systemctl restart dsh   # 或重启你的 dsh --profile web 进程
 
 ```bash
 # 已发布到 npm 时（预发布请写显式版本号）
-dsh plugin --profile web add @timgong/dsh-public-access@2.3.1
+dsh plugin --profile web add @timgong/dsh-public-access@2.3.2
 
 # 未发布 npm 时，从 GitHub 仓库安装（pnpm 读取仓库里的 package.json）
 dsh plugin --profile web add github:laoer/dsh-public-access
@@ -530,7 +542,7 @@ dsh --profile web --dump-config | grep -A3 web-startup
 
 确认 `web-startup` 已 disabled、`public-access-web-startup` 已插入。仍失败时：
 
-- 升级 dsh 到 0.2.1-rc.2 或 0.2.2-rc.1（dsh 0.2.2 需要插件 2.3.1+）；
+- 升级 dsh 到 0.2.1-rc.2 或 0.2.2 线（实测 0.2.2-rc.5；dsh 0.2.2 需要插件 2.3.1+）；
 - 或改用具体网卡地址：`--host 192.168.1.5`；
 - 或让 dsh 监听 `127.0.0.1`，由 nginx 暴露公网。
 

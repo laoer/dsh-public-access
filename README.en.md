@@ -718,7 +718,7 @@ Questions and suggestions are welcome:
 ---
 
 <p align="center">
-  <a href="https://doseloop.bohely.cn" target="_blank" rel="noopener noreferrer">
+  <a href="https://doseloop.app" target="_blank" rel="noopener noreferrer">
     <img src="https://img.bohely.cn/doseloop/banner-2.png" alt="DoseLoop" width="100%">
   </a>
 </p>

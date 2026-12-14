@@ -1,7 +1,7 @@
 # Replace the stock web-startup row so this bundle can explicitly opt in to
-# all-interface binding. dsh 0.2.1 and 0.2.2 reject wildcard addresses in both
-# the stock startup CLI and the webserver config schema, and they no longer
-# derive LAN trustedHosts themselves. The replacement startup widens the
+# all-interface binding. dsh 0.2.1 through 0.3.0 reject wildcard addresses in
+# both the stock startup CLI and the webserver config schema, and they no
+# longer derive LAN trustedHosts themselves. The replacement startup widens the
 # boot-path webserver host schema before providing webStartup, and it supplies
 # the full trustedHosts list (explicit --trusted-host values plus
 # interface-derived LAN authorities) that the stock `connection` row reads.

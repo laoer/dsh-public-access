@@ -236,9 +236,10 @@ test('the manifest keeps the rc.5 bundle, client, and engine contracts', () => {
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings'))
   // rc.5's module registry finds the browser half through this subpath export.
   assert.equal(pkg.exports['./client'], './src/client/index.js')
-  // DSH evaluates the range with `includePrerelease: true`, so the whole 0.2.2
-  // prerelease line satisfies it.
-  assert.equal(pkg.engines.dsh, '>=0.2.1-rc.2 <0.3.0-0')
+  // DSH evaluates the range with `includePrerelease: true`, so the whole 0.2.x
+  // prerelease line satisfies it, and the 0.3.x line is admitted by 2.4.0's
+  // Provider-based connection integration.
+  assert.equal(pkg.engines.dsh, '>=0.2.1-rc.2 <0.4.0-0')
 
   const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
   assert.match(patch, /- id: web-startup\r?\n  disabled: true/)

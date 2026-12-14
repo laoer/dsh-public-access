@@ -52,12 +52,51 @@ export const PASSWORD_PATH = '/_auth/password'
 // link cannot set it, and same-origin fetch does not need a preflight for it.
 const RENEW_HEADER = 'x-dsh-renew'
 
+/** One `connection.admit` answer: the admitted Peer, or the status refusing it. */
+interface PeerAdmissionLike {
+  peer?: unknown
+  rejection?: number
+}
+
+/**
+ * The credential-verifier registry dsh 0.3.0 attaches to the connection
+ * service as `connection.authentication`.
+ *
+ * `register` adds a Provider after the existing registrations; `authenticate`
+ * is the decision point that walks them in order and answers the first live
+ * Peer. The plugin uses the registry in both directions: the default mode adds
+ * a Provider, and `DSH_AUTH_REQUIRE_SESSION` wraps `authenticate` because a
+ * Provider alone cannot exclude the native providers registered before it.
+ */
+interface AuthenticationRegistryLike {
+  register: (provider: { authenticate: (request: any) => unknown }) => () => Promise<void> | void
+  authenticate?: (request: any) => PeerAdmissionLike
+}
+
+/**
+ * The connection service as this plugin meets it, across the supported lines.
+ *
+ * 0.2.1–0.2.2 expose `admit` / `authorizeIndex` / `requestRejection` and let a
+ * plugin wrap them; 0.3.0 replaced all three with the nested
+ * `connection.authentication` registry plus a per-route `auth` policy on the
+ * webserver. Only `browserPeer` survives both, because every accepted plugin
+ * session is admitted as the process owner's Peer.
+ */
 interface ConnectionLike {
-  admit?: (req: any) => { peer?: unknown; rejection?: number }
   browserPeer?: unknown
+  /** 0.3.0: Provider registry and the decision point that walks it. */
+  authentication?: AuthenticationRegistryLike
+  /** 0.2.2: `/api` and upgrade admission. */
+  admit?: (req: any) => PeerAdmissionLike
+  /**
+   * 0.2.1: `/api` admission before `admit` existed. Also 0.2.x's
+   * non-`admit` gate for the index when a caller asks it directly.
+   */
+  requestRejection?: (req: any) => number | undefined
+  /** 0.2.1–0.2.2: the SPA index gate. Gone in 0.3.0. */
+  authorizeIndex?: (req: any, res: any) => boolean
+  /** 0.2.1–0.2.2: Host/Origin fence for the plugin's own routes. */
   isTrusted?: (req: any) => boolean
-  authorizeIndex: (req: any, res: any) => boolean
-  requestRejection: (req: any) => number | undefined
 }
 
 /**
@@ -363,6 +402,10 @@ function handleLoginRoute(ctx: any, req: any, res: any): void {
     const conn = ctx.get('connection') as ConnectionLike | undefined
     let trusted = true
     try {
+      // 0.3.0 dropped `connection.isTrusted`: its source fence runs before any
+      // Provider, so an untrusted authority never reaches this handler and the
+      // missing method reads as "already checked". On 0.2.x the login route is
+      // registered directly on the webserver and this is the only fence.
       trusted = typeof conn?.isTrusted !== 'function' || conn.isTrusted(req)
     } catch {
       trusted = false
@@ -554,43 +597,165 @@ function handleLogoutRoute(ctx: any, req: any, res: any): void {
 }
 
 /**
+ * Which connection surface the running dsh exposes, as reported by
+ * {@link installConnectionAuth}.
+ */
+export interface ConnectionAuthInstallation {
+  /** `provider`: 0.3.0 credentials registry; `legacy`: 0.2.x method patches. */
+  mode: 'provider' | 'legacy'
+  /**
+   * 0.3.0: true when a Provider was registered, false when
+   * `DSH_AUTH_REQUIRE_SESSION` wrapped `authenticate` instead.
+   */
+  providerRegistered: boolean
+  /** 0.2.x: the original bound methods, for tests and diagnostics. */
+  origAuthorizeIndex?: (req: any, res: any) => boolean
+  origRequestRejection?: (req: any) => number | undefined
+}
+
+/**
  * Layer the plugin session onto the connection auth gate.
  *
- * dsh 0.2.1 and 0.2.2 route `/api` and API WebSocket upgrades through
- * `connection.admit`, and index requests through `connection.authorizeIndex`.
- * A valid plugin session is admitted as the process owner peer; everything
- * else falls through to the native launch-token / signed-cookie gate.
+ * dsh 0.3.0 removed `connection.admit`'s HTTP call sites: the webserver now
+ * resolves each route's `auth` policy and asks `connection.authentication`,
+ * whose Providers verify the presented credential. This plugin therefore
+ * registers a Provider that accepts its own `dsh_session` cookie as the process
+ * owner's Peer, and leaves the native launch-token / signed-cookie Provider
+ * untouched.
  *
- * The two versions do not hand `authorizeIndex` the same request: 0.2.1 passes
- * the node:http request, while 0.2.2's frontend-static fallback is a webserver
- * *resource* and receives a Fetch `Request` (plus a stand-in response that only
- * implements `writeHead`/`end`). Every read here therefore goes through
- * {@link requestHeader}, and the renewal is skipped when that stand-in has no
- * `setHeader` — the injected heartbeat is the renewal path there.
+ * dsh 0.2.1–0.2.2 had no such registry: `/api` and upgrades went through
+ * `connection.admit`, and the SPA index through `connection.authorizeIndex`.
+ * Both surfaces are still patched in place, and the 0.2.x pair does not hand
+ * `authorizeIndex` the same request — 0.2.1 passes node:http, 0.2.2's
+ * frontend-static fallback passes a Fetch `Request` — so every header read goes
+ * through {@link requestHeader}.
  *
- * The Host/Origin fence still applies: an authenticated request whose Host is
- * not trusted is rejected exactly as before. On older versions without
- * `admit`, the legacy `requestRejection` gate is patched instead.
+ * With `DSH_AUTH_REQUIRE_SESSION` on the fall-through disappears. On 0.2.x the
+ * `admit` / `requestRejection` wrapper decides before the native gate; on
+ * 0.3.0 a Provider cannot exclude Providers registered before it, so the
+ * decision point itself is wrapped instead.
  *
- * With `DSH_AUTH_REQUIRE_SESSION` on, the fall-through disappears: no native
- * cookie or launch token is accepted, and the plugin session is the only way
- * through the gate.
+ * The Host/Origin fence still applies either way: 0.2.x enforces it inside
+ * `admit` (and in the plugin's own login route), while 0.3.0 checks the source
+ * before any credential Provider runs.
  * @param conn the connection service instance.
- * @param options optional `validateSession` override (tests).
- * @returns the original bound auth methods, for tests and diagnostics.
+ * @param options optional `validateSession` / `inspectSession` / `ctx` overrides (tests).
+ * @returns the detected surface and, on 0.2.x, the original bound methods.
  */
-export function installConnectionAuth(conn: ConnectionLike, options: AuthOptions = {}): {
-  origAuthorizeIndex: (req: any, res: any) => boolean
-  origRequestRejection: (req: any) => number | undefined
-} {
-  if (!conn || typeof conn.authorizeIndex !== 'function' || typeof conn.requestRejection !== 'function') {
+export function installConnectionAuth(
+  conn: ConnectionLike | undefined,
+  options: AuthOptions = {}
+): ConnectionAuthInstallation {
+  const validate = options.validateSession ?? validateSession
+  const registry = authenticationRegistry(conn, options.ctx)
+  if (registry !== undefined) {
+    if (conn === undefined || conn === null) {
+      throw new Error('reverse-proxy-fix: ctx.connection auth gate not found; dsh version mismatch')
+    }
+    return installAuthenticationProvider(conn, registry, validate)
+  }
+  return installLegacyConnectionAuth(conn, options)
+}
+
+/**
+ * Locate the 0.3.0 credential registry without tripping cordis' service proxy.
+ *
+ * `connection.authentication` is a *nested service*: reading it off the
+ * connection service object is the same as `ctx['connection.authentication']`,
+ * which cordis refuses ("cannot get property … without inject") unless the
+ * calling plugin declares it. Declaring it in `inject` is not an option — the
+ * service does not exist on 0.2.x, so the plugin would never activate there.
+ * `ctx.get(name)` reads the registry directly, without injection, and returns
+ * `undefined` when this dsh does not have it.
+ *
+ * The direct read stays as a fallback for hand-built test doubles, which are
+ * plain objects rather than service proxies.
+ * @param conn the connection service, if any.
+ * @param ctx the plugin context (carries the services).
+ * @returns the registry, or undefined when this dsh predates it.
+ */
+function authenticationRegistry(conn: any, ctx: any): AuthenticationRegistryLike | undefined {
+  if (typeof ctx?.get === 'function') {
+    const provided = ctx.get('connection.authentication')
+    if (provided !== undefined && provided !== null && typeof provided.register === 'function') {
+      return provided as AuthenticationRegistryLike
+    }
+  }
+  try {
+    const candidate = conn?.authentication
+    return candidate !== undefined && candidate !== null && typeof candidate.register === 'function'
+      ? candidate
+      : undefined
+  } catch {
+    // A real service proxy refuses the nested read; only `ctx.get` reaches it.
+    return undefined
+  }
+}
+
+/**
+ * 0.3.0 registration: add the plugin session as one more credential Provider.
+ *
+ * The Provider answers a live Peer or `undefined`; `undefined` means "not my
+ * credential", so the native token Provider keeps working exactly as shipped.
+ * @param conn the connection service (supplies `browserPeer`).
+ * @param registry the `connection.authentication` registry.
+ * @param validate the session validator.
+ * @returns the installation record.
+ */
+function installAuthenticationProvider(
+  conn: ConnectionLike,
+  registry: AuthenticationRegistryLike,
+  validate: (cookieHeader: string | undefined) => boolean
+): ConnectionAuthInstallation {
+  if (conn.browserPeer === undefined || conn.browserPeer === null) {
+    throw new Error('reverse-proxy-fix: connection.browserPeer not found; dsh version mismatch')
+  }
+  if (requirePluginSession()) {
+    // A Provider only adds a credential; it cannot remove the native one. The
+    // registry walks Providers in registration order and the token Provider
+    // registers first, so the exclusivity switch has to sit on the decision
+    // point. This mirrors what the 0.2.x `admit` wrapper did.
+    const origAuthenticate = registry.authenticate
+    if (typeof origAuthenticate !== 'function') {
+      throw new Error('reverse-proxy-fix: connection.authentication decision point not found; dsh version mismatch')
+    }
+    registry.authenticate = (request: any) =>
+      validate(requestHeader(request, 'cookie')) ? { peer: conn.browserPeer } : { rejection: 401 }
+    return { mode: 'provider', providerRegistered: false }
+  }
+  registry.register({
+    authenticate: (request: any) =>
+      validate(requestHeader(request, 'cookie')) ? conn.browserPeer : undefined
+  })
+  return { mode: 'provider', providerRegistered: true }
+}
+
+/**
+ * 0.2.1–0.2.2 registration: wrap the three methods their connection service
+ * exposes, in place.
+ * @param conn the connection service instance.
+ * @param options session validators and the plugin context.
+ * @returns the installation record with the original bound methods.
+ */
+function installLegacyConnectionAuth(
+  conn: ConnectionLike | undefined,
+  options: AuthOptions
+): ConnectionAuthInstallation {
+  const authorizeIndex = conn?.authorizeIndex
+  const requestRejection = conn?.requestRejection
+  if (
+    conn === undefined ||
+    conn === null ||
+    typeof authorizeIndex !== 'function' ||
+    typeof requestRejection !== 'function'
+  ) {
     throw new Error('reverse-proxy-fix: ctx.connection auth gate not found; dsh version mismatch')
   }
   const validate = options.validateSession ?? validateSession
   const inspect = options.inspectSession ?? inspectSession
   const sessionOnly = requirePluginSession()
-  const origAuthorizeIndex = conn.authorizeIndex.bind(conn)
-  const origRequestRejection = conn.requestRejection.bind(conn)
+  const origAuthorizeIndex = authorizeIndex.bind(conn)
+  const origRequestRejection = requestRejection.bind(conn)
 
   if (typeof conn.admit === 'function') {
     if (!conn.browserPeer) {
@@ -634,18 +799,168 @@ export function installConnectionAuth(conn: ConnectionLike, options: AuthOptions
       url = new URL('/', 'http://dsh.invalid')
     }
     if (sessionOnly) {
-      res.writeHead(302, { 'Cache-Control': 'no-store', 'Location': INDEX_LOGIN_LOCATION })
-      res.end()
+      redirectToLogin(res)
       return false
     }
     if (url.searchParams.has('token')) return origAuthorizeIndex(req, res)
     if (origRequestRejection(req) === undefined) return true
-    res.writeHead(302, { 'Cache-Control': 'no-store', 'Location': INDEX_LOGIN_LOCATION })
-    res.end()
+    redirectToLogin(res)
     return false
   }
 
-  return { origAuthorizeIndex, origRequestRejection }
+  return { mode: 'legacy', providerRegistered: false, origAuthorizeIndex, origRequestRejection }
+}
+
+/**
+ * Paths that render the SPA document and therefore need the session gate.
+ *
+ * dsh's frontend-static fallback (0.2.2 and 0.3.0 alike) answers exactly the
+ * root and `index.html` with the document; every other path is an asset, a
+ * registered route, or a 404.
+ * @param pathname the request path.
+ * @returns true for the two document paths.
+ */
+export function isIndexPath(pathname: string): boolean {
+  return pathname === '/' || pathname === '/index.html'
+}
+
+/** Answer an unauthenticated document request with the login redirect. */
+function redirectToLogin(res: any): void {
+  if (res === undefined || res === null) return
+  if (res.headersSent === true) return
+  try {
+    res.writeHead(302, { 'Cache-Control': 'no-store', 'Location': INDEX_LOGIN_LOCATION })
+    res.end()
+  } catch {
+    // The carrier already answered; leave its refusal in place.
+  }
+}
+
+/**
+ * What the native gate says about a request the plugin session did not cover.
+ *
+ * `allow` means a launch token or native cookie is present, so the document
+ * should render; `forbidden` means the Host/Origin fence refused it and dsh's
+ * own 403 is more accurate than a login redirect; `deny` is the case the login
+ * page exists for.
+ *
+ * `connection.admit` is asked first because it applies the source fence before
+ * the credential chain: an untrusted authority comes back as a 403 without
+ * reaching any Provider, which is the only way to tell "wrong host" from
+ * "not signed in". On 0.3.0 that call throws once the fence has passed, because
+ * `admit` then reads `this.authentication` — a nested service a plugin fiber
+ * may not touch without declaring it in `inject`, and declaring it would
+ * deadlock every 0.2.x profile. The registry is therefore read through
+ * `ctx.get('connection.authentication')` instead, which needs no injection.
+ * @param ctx the plugin context (carries `connection` and its registry).
+ * @param req the incoming request.
+ * @returns the native verdict.
+ */
+export function nativeAdmission(ctx: any, req: any): 'allow' | 'deny' | 'forbidden' {
+  const conn = ctx?.get?.('connection')
+  try {
+    if (typeof conn?.admit === 'function') {
+      const result = conn.admit(req) as PeerAdmissionLike | undefined
+      if (result === undefined || result === null || result.peer !== undefined) return 'allow'
+      return result.rejection === 403 ? 'forbidden' : 'deny'
+    }
+    if (typeof conn?.requestRejection === 'function') {
+      const rejection = conn.requestRejection(req) as number | undefined
+      if (rejection === undefined) return 'allow'
+      return rejection === 403 ? 'forbidden' : 'deny'
+    }
+  } catch {
+    // The fence passed; `admit` could not reach the registry from this fiber.
+    return registryAdmission(ctx, req)
+  }
+  return registryAdmission(ctx, req)
+}
+
+/**
+ * Ask the 0.3.0 credential registry directly, without the source fence.
+ *
+ * The verdict only decides login-redirect versus pass-through; the stock
+ * admission still runs afterwards and re-applies the fence, so a request this
+ * calls `allow` cannot reach a route the fence would refuse.
+ * @param ctx the plugin context.
+ * @param req the incoming request.
+ * @returns the credential verdict, or `allow` when this dsh has no registry.
+ */
+function registryAdmission(ctx: any, req: any): 'allow' | 'deny' {
+  let registry: any
+  try {
+    registry = ctx?.get?.('connection.authentication')
+  } catch {
+    registry = undefined
+  }
+  if (registry === undefined || registry === null || typeof registry.authenticate !== 'function') return 'allow'
+  try {
+    const result = registry.authenticate(req) as PeerAdmissionLike | undefined
+    return result !== undefined && result !== null && result.peer !== undefined ? 'allow' : 'deny'
+  } catch {
+    return 'allow'
+  }
+}
+
+/**
+ * The 0.3.0 document gate, installed on `webserver/request`.
+ *
+ * 0.3.0 deleted `connection.authorizeIndex`, and its replacement — the
+ * synchronous `webserver/authorize` decision — can only allow or deny a
+ * request; it cannot write the 302 that sends a browser to the login page. The
+ * `webserver/request` waterfall runs before route selection and hands the
+ * listener a real `ServerResponse`, so the redirect lives here. A session that
+ * is valid is renewed on the page load and passed on; the stock gate then
+ * admits it through the Provider registered by
+ * {@link installAuthenticationProvider}.
+ *
+ * The source fence is checked first: a request whose Host is not this
+ * deployment's authority keeps dsh's 403 rather than being redirected to a
+ * login page it could never complete. Only the allow/deny split is ours — the
+ * plugin never decides that an untrusted authority is legitimate.
+ * @param ctx the plugin context (reads `connection` for the native fall-through).
+ * @param options session validators (tests).
+ * @returns the waterfall listener.
+ */
+export function createIndexGate(
+  ctx: any,
+  options: AuthOptions = {}
+): (req: any, res: any, next: () => Promise<void>) => Promise<void> {
+  const validate = options.validateSession ?? validateSession
+  const inspect = options.inspectSession ?? inspectSession
+  return async function indexGate(req: any, res: any, next: () => Promise<void>): Promise<void> {
+    const method = typeof req?.method === 'string' ? req.method.toUpperCase() : 'GET'
+    if (method !== 'GET' && method !== 'HEAD') return next()
+    let url: URL
+    try {
+      url = new URL(req.url ?? '/', 'http://dsh.invalid')
+    } catch {
+      return next()
+    }
+    if (!isIndexPath(url.pathname)) return next()
+
+    const cookie = requestHeader(req, 'cookie')
+    // The source fence answers first, exactly as it does for every other
+    // route: an undeclared authority gets dsh's own 403 instead of a login
+    // page it could never sign in to. This also keeps 403 and 302 apart in
+    // session-only mode, where no credential is consulted at all.
+    const native = nativeAdmission(ctx, req)
+    if (native === 'forbidden') return next()
+    if (validate(cookie)) {
+      const info = inspect(cookie)
+      if (info !== undefined) renewOnIndex(ctx, req, res, info)
+      return next()
+    }
+    if (requirePluginSession()) {
+      redirectToLogin(res)
+      return
+    }
+    // A launch-token URL is the native bootstrap. The Token row consumes it in
+    // its own earlier listener; passing it on keeps that flow intact.
+    if (url.searchParams.has('token')) return next()
+    if (native === 'allow') return next()
+    redirectToLogin(res)
+  }
 }
 
 /**
@@ -658,7 +973,7 @@ export function installConnectionAuth(conn: ConnectionLike, options: AuthOptions
  * routes, and the Fetch `Response` resources dsh 0.2.2 may register instead —
  * while only exact/prefix/upgrade routes are touched: the fallback seat serves
  * the SPA shell and its static assets, and the shell is already gated by
- * `authorizeIndex`.
+ * `authorizeIndex` (0.2.x) or the request-level document gate (0.3.0).
  * @param ctx the plugin context (for `webServer`).
  * @param isPublicRoute paths that must stay reachable without a session.
  * @returns a cleanup function that restores the original registration methods.
@@ -762,11 +1077,12 @@ function guardOtherRoutes(ctx: any, isPublicRoute: (path: string) => boolean): (
 /**
  * Paths that are unauthenticated by design or already gated by dsh itself.
  *
- * `/api` (and its prefix) passes `connection.admit`, the index passes
- * `authorizeIndex`, `/connect` is the upstream launch-token exchange, and
- * `/plugins` serves the client module bundles the page needs before any
- * session exists. Reporting them as "uncovered" would bury the routes that
- * genuinely are.
+ * `/api` (and its prefix) passes the connection credential gate —
+ * `admit` on 0.2.x, `connection.authentication` on 0.3.0 — the index passes
+ * `authorizeIndex` or the request-level document gate, `/connect` is the
+ * upstream launch-token exchange, and `/plugins` serves the client module
+ * bundles the page needs before any session exists. Reporting them as
+ * "uncovered" would bury the routes that genuinely are.
  * @param path a registered route path.
  * @returns true when the path must not appear in the diagnostic.
  */
@@ -912,7 +1228,7 @@ function announceBootstrap(result: ReturnType<typeof ensureCredentials>): void {
 }
 
 export function apply(ctx: any): void {
-  console.log('[reverse-proxy-fix] Adapting to dsh 0.2.1/0.2.2 browser auth...')
+  console.log('[reverse-proxy-fix] Adapting to dsh 0.2.1-0.3.0 browser auth...')
 
   const webServer = ctx.webServer
   // Resolve the sliding-renewal policy once so a malformed override fails at
@@ -927,41 +1243,57 @@ export function apply(ctx: any): void {
 
   // ── Public login / logout / renew routes (no session required) ───────────
   // Registered as ordinary webserver routes so they sit ahead of the SPA
-  // fallback and never pass through the connection auth gate.
+  // fallback. `auth: 'anonymous'` is what keeps them reachable on dsh 0.3.0,
+  // where every route defaults to `required` and would otherwise be answered
+  // with a 401 by the connection gate before the handler runs. The source
+  // fence still applies to anonymous routes there, and the handlers validate
+  // their own credentials.
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/_auth/login',
+    auth: 'anonymous',
     handler: (req: any, res: any) => handleLoginRoute(ctx, req, res)
   }), 'reverse-proxy-fix: /_auth/login route')
 
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: '/_auth/logout',
+    auth: 'anonymous',
     handler: (req: any, res: any) => handleLogoutRoute(ctx, req, res)
   }), 'reverse-proxy-fix: /_auth/logout route')
 
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: RENEW_PATH,
+    auth: 'anonymous',
     handler: (req: any, res: any) => handleRenewRoute(ctx, req, res)
   }), 'reverse-proxy-fix: /_auth/renew route')
 
-  // Session-authenticated password change for the settings panel.
+  // Session-authenticated password change for the settings panel. Anonymous at
+  // the webserver layer because the plugin session, not the native token, is
+  // the credential it accepts; the handler answers 401 `session-required`.
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: PASSWORD_PATH,
+    auth: 'anonymous',
     handler: (req: any, res: any) => handlePasswordRoute(ctx, req, res)
   }), 'reverse-proxy-fix: /_auth/password route')
 
   // ── Drive the connection auth gate with the plugin session ───────────────
-  // dsh 0.2.1 and 0.2.2 admit API requests and upgrades through
-  // connection.admit, and index requests through connection.authorizeIndex.
-  // We layer the plugin session on top: a valid session is admitted as the
-  // owner browser peer, and otherwise the native token / cookie flow runs
-  // unchanged. installConnectionAuth reads headers from both the node:http
-  // request dsh 0.2.1 passes and the Fetch Request dsh 0.2.2 passes.
+  // A valid session is admitted as the owner browser peer; otherwise the
+  // native token / cookie flow runs unchanged. On 0.2.x that is a method
+  // patch; on 0.3.0 it is a Provider in connection.authentication, because the
+  // webserver now resolves route `auth` before any handler runs.
   const conn = ctx.get('connection')
-  installConnectionAuth(conn, { ctx })
+  const installation = installConnectionAuth(conn, { ctx })
+
+  // ── 0.3.0 document gate ──────────────────────────────────────────────────
+  // connection.authorizeIndex is gone, and webserver/authorize cannot write a
+  // redirect, so the login wall for `/` lives in the request waterfall. The
+  // 0.2.x line keeps its authorizeIndex gate and needs no listener.
+  if (installation.mode === 'provider') {
+    ctx.on('webserver/request', createIndexGate(ctx, { ctx }))
+  }
 
   // ── Third-party routes: guarded only when asked, always reported ─────────
   if (protectOtherRoutes()) {
@@ -988,7 +1320,10 @@ export function apply(ctx: any): void {
   const hours = Number((policy.idle / 3600000).toFixed(2))
   const days = policy.absolute === 0 ? 'unlimited' : `${Number((policy.absolute / 86400000).toFixed(2))}d`
   const renewMinutes = Number((policy.renew / 60000).toFixed(2))
+  const gate = installation.mode === 'legacy'
+    ? 'legacy-methods'
+    : installation.providerRegistered ? 'provider' : 'provider+session-only'
   console.log(
-    `[reverse-proxy-fix] Plugin session auth + polyfills installed (user ${getUsername()}, idle ${hours}h, max ${days}, renew ${renewMinutes}m, session-only ${requirePluginSession() ? 'on' : 'off'})`
+    `[reverse-proxy-fix] Plugin session auth + polyfills installed (user ${getUsername()}, gate ${gate}, idle ${hours}h, max ${days}, renew ${renewMinutes}m, session-only ${requirePluginSession() ? 'on' : 'off'})`
   )
 }

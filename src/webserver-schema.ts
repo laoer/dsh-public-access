@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import z from '@deepseek-ai/schemastery'
 
 /**
- * dsh 0.2.1 / 0.2.2 reject wildcard bind addresses inside
+ * dsh 0.2.1 through 0.3.0 reject wildcard bind addresses inside
  * `@deepseek-ai/dsh-host-webserver`'s config schema, not only in their CLI.
  * This bundle exists to expose the Web UI on a wildcard bind, so it widens
  * the boot-path `WebServer.Config.host` member in place before the
@@ -19,10 +19,21 @@ import z from '@deepseek-ai/schemastery'
  * its own node_modules. Widening the imported copy would change nothing at
  * boot, so {@link bootWebServer} resolves the package from the profile root
  * that `ctx.baseUrl` names.
+ *
+ * The desktop form factor keeps every `@deepseek-ai/*` package inside the
+ * application archive instead of the profile, so the profile root resolves
+ * nothing there. {@link bootWebServer} therefore falls back to the running
+ * installation (`DSH_INSTALL_DIR`), which names the same copy the loader
+ * mounts. Both probes are plain `require.resolve` calls, so a missing anchor
+ * or a renamed package degrades to "cannot widen" and the CLI keeps failing
+ * closed instead of binding every interface.
  */
 
 /** Package whose webserver schema the boot path validates against. */
 const WEBSERVER_PACKAGE = '@deepseek-ai/dsh-host-webserver'
+
+/** Environment variable naming the running installation's package root. */
+const INSTALL_DIR_ENV = 'DSH_INSTALL_DIR'
 
 /** Marks a `host` schema member as already widened (idempotency per schema). */
 const WIDENED = Symbol.for('dsh-public-access.host-widened')
@@ -100,25 +111,60 @@ export function widenHostMember(schema: LooseObjectSchema): boolean {
 /**
  * The webserver module instance the boot path validates configs against.
  *
- * A fake require anchored inside the profile root resolves the package the
- * same way the `webserver` row does. Without a base URL this returns
- * `undefined`; there is no useful imported fallback because a second module
- * instance has its own `WebServer.Config`.
+ * Each anchor is resolved with a fake require sitting inside it, which is how
+ * the `webserver` row reaches the package from the profile root. The
+ * installation directory is tried second so the desktop form factor — where
+ * the profile owns no `@deepseek-ai/*` packages at all — can still widen the
+ * schema the loader actually validates against. There is no direct-import
+ * fallback: a second module instance has its own `WebServer.Config`.
  * @param baseUrl the cordis context's base URL (profile root at boot).
  * @returns the boot-path module, or undefined when it cannot be resolved.
  */
 function bootWebServer(baseUrl: string | URL | undefined): LooseWebServer | undefined {
-  if (baseUrl === undefined || baseUrl === null) return undefined
-  try {
-    const base = String(baseUrl)
-    const anchor = base.endsWith('/') ? base : `${base}/`
-    const require = createRequire(new URL('node_modules/.host-schema.cjs', anchor))
-    const entry = require.resolve(WEBSERVER_PACKAGE)
-    const loaded = require(entry) as any
-    return loaded?.WebServer ?? loaded?.default?.WebServer ?? (typeof loaded === 'function' ? loaded : undefined)
-  } catch {
-    return undefined
+  for (const anchor of resolutionAnchors(baseUrl)) {
+    try {
+      const require = createRequire(new URL('node_modules/.host-schema.cjs', anchor))
+      const entry = require.resolve(WEBSERVER_PACKAGE)
+      const loaded = require(entry) as any
+      const server = loaded?.WebServer ?? loaded?.default?.WebServer ?? (typeof loaded === 'function' ? loaded : undefined)
+      if (server !== undefined) return server
+    } catch {
+      // Try the next anchor; a miss only means this tree does not own the package.
+    }
   }
+  return undefined
+}
+
+/**
+ * Anchors to probe for the boot-path webserver package, most specific first.
+ *
+ * The profile root wins because that is the tree the `webserver` row is
+ * resolved from; the installation directory covers the packaged application,
+ * where the profile carries no `@deepseek-ai/*` packages.
+ * @param baseUrl the cordis context's base URL (profile root at boot).
+ * @returns normalized `file:` URLs ending in `/`.
+ */
+function resolutionAnchors(baseUrl: string | URL | undefined): URL[] {
+  const anchors: URL[] = []
+  const add = (value: string | undefined) => {
+    if (value === undefined || value === '') return
+    try {
+      const windowsPath = /^[a-zA-Z]:[\\/]/.test(value)
+      const absoluteUrl = !windowsPath && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)
+      const url = windowsPath
+        ? new URL(`file:///${value.replaceAll('\\', '/')}`)
+        : absoluteUrl
+          ? new URL(value)
+          : new URL(`file://${value.startsWith('/') ? '' : '/'}${value}`)
+      const normalized = new URL(url.href.endsWith('/') ? url.href : `${url.href}/`)
+      if (!anchors.some((seen) => seen.href === normalized.href)) anchors.push(normalized)
+    } catch {
+      // Malformed base URL: skip this anchor.
+    }
+  }
+  add(baseUrl === undefined || baseUrl === null ? undefined : String(baseUrl))
+  add(process.env[INSTALL_DIR_ENV])
+  return anchors
 }
 
 /**
